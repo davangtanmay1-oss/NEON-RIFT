@@ -1,0 +1,506 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NEON DRIFT - Multiplayer</title>
+
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #080817;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+#menu {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: linear-gradient(135deg,#09091b,#191044);
+}
+.panel {
+  width: min(90%, 390px);
+  padding: 28px;
+  border: 1px solid #8d4dff;
+  border-radius: 18px;
+  background: #101025;
+  text-align: center;
+  box-shadow: 0 0 35px #6928ff55;
+}
+h1 {
+  color: #bd72ff;
+  letter-spacing: 3px;
+}
+input, button {
+  width: 100%;
+  padding: 13px;
+  margin-top: 10px;
+  border-radius: 8px;
+  border: 0;
+  font-size: 16px;
+}
+input { background: #252540; color: white; }
+button {
+  background: linear-gradient(90deg,#742dff,#00bfff);
+  color: white;
+  font-weight: bold;
+  cursor: pointer;
+}
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  display: none;
+  z-index: 2;
+}
+#info {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  background: #09091dcc;
+  padding: 13px;
+  border-radius: 10px;
+  line-height: 1.7;
+}
+#controls {
+  position: absolute;
+  bottom: 25px;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 25px;
+}
+.pad {
+  display: flex;
+  gap: 12px;
+  pointer-events: auto;
+}
+.pad button {
+  width: 65px;
+  height: 65px;
+  font-size: 25px;
+  touch-action: none;
+  margin: 0;
+}
+#message {
+  color: #ff8aff;
+  font-size: 13px;
+}
+</style>
+</head>
+
+<body>
+
+<div id="menu">
+  <div class="panel">
+    <h1>NEON DRIFT</h1>
+    <p>ONLINE MULTIPLAYER RACING</p>
+
+    <input id="name" maxlength="16" placeholder="Your driver name">
+
+    <button id="create">CREATE RACE ROOM</button>
+
+    <p>OR JOIN YOUR FRIEND</p>
+
+    <input id="room" maxlength="5" placeholder="ENTER ROOM CODE">
+
+    <button id="join">JOIN RACE</button>
+
+    <p id="message"></p>
+  </div>
+</div>
+
+<div id="hud">
+  <div id="info">
+    <b>🏎️ NEON DRIFT</b><br>
+    Room: <span id="code">---</span><br>
+    Players: <span id="players">1</span>/8<br>
+    Speed: <span id="speed">0</span><br>
+    <small>Share the room code with friends!</small>
+  </div>
+
+  <div id="controls">
+    <div class="pad">
+      <button id="left">◀</button>
+      <button id="right">▶</button>
+    </div>
+    <div class="pad">
+      <button id="brake">▼</button>
+      <button id="gas">▲</button>
+    </div>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from "three";
+
+const socket = io();
+
+const menu = document.getElementById("menu");
+const hud = document.getElementById("hud");
+const message = document.getElementById("message");
+
+let scene, camera, renderer;
+let myCar, myId = null;
+let roomCode = "";
+let active = false;
+
+let speed = 0;
+let angle = 0;
+let score = 0;
+let lastSend = 0;
+
+const remoteCars = new Map();
+const keys = {};
+const clock = new THREE.Clock();
+
+const colors = [
+  0x00dfff, 0xff33aa, 0xffaa00,
+  0x55ff88, 0xffffff, 0x9944ff
+];
+
+function makeCar(hex) {
+  const car = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 0.65, 3.7),
+    new THREE.MeshStandardMaterial({
+      color: hex,
+      metalness: 0.65,
+      roughness: 0.25,
+      emissive: hex,
+      emissiveIntensity: 0.12
+    })
+  );
+  body.position.y = 0.65;
+  car.add(body);
+
+  const roof = new THREE.Mesh(
+    new THREE.BoxGeometry(1.35, 0.65, 1.7),
+    new THREE.MeshStandardMaterial({
+      color: 0x171a38,
+      metalness: 0.5,
+      roughness: 0.2
+    })
+  );
+  roof.position.set(0, 1.22, -0.1);
+  car.add(roof);
+
+  const wheelMaterial = new THREE.MeshStandardMaterial({
+    color: 0x080808
+  });
+
+  for (const x of [-0.95, 0.95]) {
+    for (const z of [-1.15, 1.15]) {
+      const wheel = new THREE.Mesh(
+        new THREE.BoxGeometry(0.35, 0.55, 0.75),
+        wheelMaterial
+      );
+      wheel.position.set(x, 0.42, z);
+      car.add(wheel);
+    }
+  }
+
+  return car;
+}
+
+function initGame() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x080817);
+  scene.fog = new THREE.Fog(0x080817, 55, 130);
+
+  camera = new THREE.PerspectiveCamera(
+    65, innerWidth / innerHeight, 0.1, 300
+  );
+
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  scene.add(new THREE.HemisphereLight(0x9cbbff, 0x211033, 2));
+
+  const light = new THREE.DirectionalLight(0xffffff, 2);
+  light.position.set(15, 30, 10);
+  scene.add(light);
+
+  // Ground
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(180, 180),
+    new THREE.MeshStandardMaterial({ color: 0x101a20 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -0.15;
+  scene.add(ground);
+
+  // Circular racing track
+  const road = new THREE.Mesh(
+    new THREE.RingGeometry(17.5, 26.5, 160),
+    new THREE.MeshStandardMaterial({
+      color: 0x292b39,
+      roughness: 0.8,
+      side: THREE.DoubleSide
+    })
+  );
+  road.rotation.x = -Math.PI / 2;
+  road.position.y = 0;
+  scene.add(road);
+
+  // Neon track boundaries
+  for (const radius of [17.5, 26.5]) {
+    const line = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, 0.12, 8, 160),
+      new THREE.MeshBasicMaterial({ color: 0x00dfff })
+    );
+    line.rotation.x = Math.PI / 2;
+    line.position.y = 0.15;
+    scene.add(line);
+  }
+
+  // Neon centre markings
+  for (let i = 0; i < 48; i++) {
+    const a = i / 48 * Math.PI * 2;
+    const dash = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.04, 1.5),
+      new THREE.MeshBasicMaterial({ color: 0xff33cc })
+    );
+    dash.position.set(
+      22 * Math.cos(a), 0.08, 22 * Math.sin(a)
+    );
+    dash.rotation.y = a;
+    scene.add(dash);
+  }
+
+  // Neon lights around the track
+  for (let i = 0; i < 36; i++) {
+    const a = i / 36 * Math.PI * 2;
+
+    const lamp = new THREE.Mesh(
+      new THREE.SphereGeometry(0.35, 12, 12),
+      new THREE.MeshBasicMaterial({
+        color: i % 2 ? 0xff33cc : 0x00dfff
+      })
+    );
+
+    lamp.position.set(
+      30 * Math.cos(a), 1, 30 * Math.sin(a)
+    );
+    scene.add(lamp);
+  }
+
+  myCar = makeCar(0xff2255);
+  myCar.position.set(22, 0, 0);
+  scene.add(myCar);
+
+  camera.position.set(22, 9, -13);
+  camera.lookAt(22, 0, 0);
+
+  window.addEventListener("resize", () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  animate();
+}
+
+function startGame(data) {
+  myId = data.id;
+  roomCode = data.code;
+
+  menu.style.display = "none";
+  hud.style.display = "block";
+  document.getElementById("code").textContent = roomCode;
+
+  if (!scene) initGame();
+
+  for (const p of data.players) {
+    if (p.id !== myId) addRemote(p);
+  }
+
+  active = true;
+}
+
+function addRemote(p) {
+  if (remoteCars.has(p.id)) return;
+
+  const car = makeCar(
+    colors[remoteCars.size % colors.length]
+  );
+
+  car.position.set(p.x, 0, p.z);
+  car.rotation.y = p.angle;
+
+  scene.add(car);
+  remoteCars.set(p.id, car);
+
+  updatePlayers();
+}
+
+function updatePlayers() {
+  document.getElementById("players").textContent =
+    remoteCars.size + 1;
+}
+
+socket.on("playerJoined", p => {
+  if (active && p.id !== myId) addRemote(p);
+});
+
+socket.on("playerMoved", p => {
+  const car = remoteCars.get(p.id);
+  if (!car) return;
+
+  car.position.set(p.x, 0, p.z);
+  car.rotation.y = p.angle;
+});
+
+socket.on("playerLeft", id => {
+  const car = remoteCars.get(id);
+
+  if (car) {
+    scene.remove(car);
+    remoteCars.delete(id);
+    updatePlayers();
+  }
+});
+
+function createRace() {
+  const name =
+    document.getElementById("name").value.trim() || "Driver";
+
+  socket.emit("createRoom", name, result => {
+    if (result.ok) startGame(result);
+    else message.textContent = result.error;
+  });
+}
+
+function joinRace() {
+  const name =
+    document.getElementById("name").value.trim() || "Driver";
+
+  const code =
+    document.getElementById("room").value.toUpperCase().trim();
+
+  socket.emit("joinRoom", { name, code }, result => {
+    if (result.ok) startGame(result);
+    else message.textContent = result.error;
+  });
+}
+
+document.getElementById("create").onclick = createRace;
+document.getElementById("join").onclick = joinRace;
+
+window.addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+});
+
+window.addEventListener("keyup", e => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+function bindButton(id, key) {
+  const el = document.getElementById(id);
+
+  el.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    keys[key] = true;
+  });
+
+  for (const event of ["pointerup", "pointerleave", "pointercancel"]) {
+    el.addEventListener(event, () => {
+      keys[key] = false;
+    });
+  }
+}
+
+bindButton("left", "arrowleft");
+bindButton("right", "arrowright");
+bindButton("gas", "arrowup");
+bindButton("brake", "arrowdown");
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  const dt = Math.min(clock.getDelta(), 0.05);
+
+  if (active) {
+    const gas = keys["arrowup"] || keys["w"];
+    const brake = keys["arrowdown"] || keys["s"];
+    const left = keys["arrowleft"] || keys["a"];
+    const right = keys["arrowright"] || keys["d"];
+
+    if (gas) speed += 18 * dt;
+    else speed -= 5 * dt;
+
+    if (brake) speed -= 25 * dt;
+
+    speed = THREE.MathUtils.clamp(speed, 0, 38);
+
+    if (speed > 1) {
+      if (left) angle -= 1.8 * dt * (speed / 15);
+      if (right) angle += 1.8 * dt * (speed / 15);
+    }
+
+    myCar.position.x += Math.sin(angle) * speed * dt;
+    myCar.position.z += Math.cos(angle) * speed * dt;
+    myCar.rotation.y = angle;
+
+    const radius = Math.hypot(
+      myCar.position.x, myCar.position.z
+    );
+
+    if (radius < 17.5 || radius > 26.5) {
+      speed *= 0.97;
+    } else if (left || right) {
+      score += speed * dt;
+    }
+
+    camera.position.set(
+      myCar.position.x - Math.sin(angle) * 10,
+      8,
+      myCar.position.z - Math.cos(angle) * 10
+    );
+
+    camera.lookAt(
+      myCar.position.x + Math.sin(angle) * 5,
+      0,
+      myCar.position.z + Math.cos(angle) * 5
+    );
+
+    document.getElementById("speed").textContent =
+      Math.round(speed * 5);
+
+    if (socket.connected && performance.now() - lastSend > 50) {
+      socket.emit("drive", {
+        x: myCar.position.x,
+        z: myCar.position.z,
+        angle
+      });
+
+      lastSend = performance.now();
+    }
+  }
+
+  if (renderer) renderer.render(scene, camera);
+}
+</script>
+
+</body>
+</html>
